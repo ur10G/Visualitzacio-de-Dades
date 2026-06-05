@@ -22,7 +22,7 @@ import os
 import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(HERE, "web", "data", "nba_triple.json")
+DATA = os.path.join(HERE, "json", "nba_triple.json")
 OUT = os.path.join(HERE, "flourish_csv")
 
 SEASONS = list(range(2000, 2024))
@@ -35,76 +35,46 @@ POS_LABEL = {
     "C":  "Pivot",
 }
 POS_ORDER = ["PG", "SG", "SF", "PF", "C"]
-POS_LANE  = {"PG": 0, "SG": 1, "SF": 2, "PF": 3, "C": 4}
+POS_HEATMAP = ["C", "PF", "SF", "SG", "PG"]
+SLOPE_YEARS = [2000, 2012, 2024]
 
 
 def save(df: pd.DataFrame, name: str):
     path = os.path.join(OUT, name)
     df.to_csv(path, index=False, float_format="%.2f")
-    print(f"  ✓ {name}  ({len(df)} files × {len(df.columns)} columnes)")
+    print(f"  ✓  {name:<35}  {len(df)} files × {len(df.columns)} col.")
     return path
-
 
 def main():
     with open(DATA, encoding="utf-8") as f:
         d = json.load(f)
 
-    # ------------------------------------------------------------------ #
-    # 01 — Volum: triples per equip i partit
-    # Plantilla Flourish: Line, Bar, Pie → Line chart  (sèrie única)
-    # ------------------------------------------------------------------ #
-    lg = pd.DataFrame(d["league"])
+    lg   = pd.DataFrame(d["league"]).sort_values("season")
+    bp   = pd.DataFrame(d["by_pos"])
+    diet = pd.DataFrame(d["diet"]).sort_values("season")
+    h    = pd.DataFrame(d["hierarchy"])
+    pl   = pd.DataFrame(d["players"])
+
+    # 01 — Volum de triples  →  Line chart
     df1 = lg[["season", "team_x3pa"]].copy()
     df1.columns = ["Temporada", "Triples per equip i partit"]
     save(df1, "01_volum.csv")
 
-    # ------------------------------------------------------------------ #
-    # 02 — Volum vs encert
-    # Plantilla Flourish: Line, Bar, Pie → Line chart (2 columnes de valor)
-    # Nota: activa «Dual Y axes» a la pestanya de configuració.
-    # ------------------------------------------------------------------ #
+    # 02 — Volum vs encert  →  Scatter
     df2 = lg[["season", "team_x3pa", "x3p_pct"]].copy()
-    df2.columns = [
-        "Temporada",
-        "Triples per equip i partit  [eix esq.]",
-        "Encert de triple (%)  [eix dret]",
-    ]
-    save(df2, "02_volum_vs_encert.csv")
+    df2.columns = ["Any", "Triples per equip i part (X)", "Encert de triple % (Y)"]
+    save(df2, "02_trajectoria_volum_encert.csv")
 
-    # ------------------------------------------------------------------ #
-    # 03 — Dependència del triple per posició + casos de pivots concrets
-    # Plantilla Flourish: Line, Bar, Pie → Line chart (format ample)
-    # ------------------------------------------------------------------ #
-    bp = pd.DataFrame(d["by_pos"])
-    wide3 = bp.pivot(index="season", columns="pos", values="reliance").reset_index()
-    wide3 = wide3.rename(columns={"season": "Temporada"})
-    # Reordena les posicions i posa-hi noms llegibles
-    for pos in POS_ORDER:
-        wide3 = wide3.rename(columns={pos: POS_LABEL[pos]})
-    wide3 = wide3[["Temporada"] + [POS_LABEL[p] for p in POS_ORDER]]
+    # 03 — Reliance per posició  →  Heatmap
+    wide3 = bp.pivot(index="pos", columns="season", values="reliance")
+    wide3.index = wide3.index.map(POS_LABEL)          # mapa per valor real (no ordre alfab.)
+    wide3 = wide3.loc[[POS_LABEL[p] for p in POS_HEATMAP]]   # reordena: Pivot primer
+    wide3.index.name = "Posició"
+    wide3.columns = [str(int(c)) for c in wide3.columns]
+    wide3 = wide3.reset_index()
+    save(wide3, "03_heatmap_posicions.csv")
 
-    # Afegeix els casos de pivots concrets
-    spotlight_cfg = [
-        ("shaq",   "▸ Shaquille O'Neal"),
-        ("duncan", "▸ Tim Duncan"),
-        ("dirk",   "▸ Dirk Nowitzki"),
-        ("kp",     "▸ Kristaps Porziņģis"),
-        ("embiid", "▸ Joel Embiid"),
-        ("jokic",  "▸ Nikola Jokić"),
-        ("towns",  "▸ Karl-Anthony Towns"),
-    ]
-    for key, col_name in spotlight_cfg:
-        sp = d["spotlight"].get(key, {})
-        series = {r["s"]: r["r"] for r in sp.get("series", [])}
-        wide3[col_name] = wide3["Temporada"].map(series)   # NaN si manca la temporada
-
-    save(wide3, "03_reliance_posicio.csv")
-
-    # ------------------------------------------------------------------ #
-    # 04 — Dieta de tir: mort del mig-rang
-    # Plantilla Flourish: Line, Bar, Pie → Stacked area
-    # ------------------------------------------------------------------ #
-    diet = pd.DataFrame(d["diet"])
+    # 04 — Dieta de tir  →  Stacked area
     df4 = diet[["season", "rim", "short", "longmid", "deepmid", "three"]].copy()
     df4.columns = [
         "Temporada",
@@ -116,47 +86,44 @@ def main():
     ]
     save(df4, "04_dieta_tir.csv")
 
-    # ------------------------------------------------------------------ #
-    # 05 — Explorador: scatter animat jugador × temporada
-    # Plantilla Flourish: Scatter
-    # ------------------------------------------------------------------ #
+    # 05 — Explorador  →  Scatter
     players = pd.DataFrame(d["players"]).rename(columns={
         "s": "Temporada", "n": "Jugador", "p": "Posicio",
-        "r": "Reliance (%)", "d": "Dist. mitj. (m)", "pts": "Punts/p.", "t3": "Triples/p.",
+        "r": "Reliance (%)", "d": "Dist_m", "pts": "Punts/p.", "t3": "Triples/p.",
     })
     players["Posició"] = players["Posicio"].map(POS_LABEL)
-
-    # Carril Y numèric per posició + jitter determinista
-    players["Carril"] = players["Posicio"].map(POS_LANE)
-    jitter = (players["Jugador"].str.len() * 97 % 100) / 100.0  # [0, 1)
+    lane = {"PG": 0, "SG": 1, "SF": 2, "PF": 3, "C": 4}
+    players["Carril"] = players["Posicio"].map(lane)
+    jitter = (players["Jugador"].str.len() * 97 % 100) / 100.0
     players["Carril"] = (players["Carril"] + (jitter - 0.5) * 0.66).round(3)
-
-    df5 = players[[
-        "Jugador", "Posició", "Temporada",
-        "Carril", "Reliance (%)", "Triples/p.", "Punts/p.",
-    ]].sort_values(["Temporada", "Posició"]).reset_index(drop=True)
+    df5 = players[["Jugador","Posició","Temporada","Carril","Reliance (%)","Triples/p.","Punts/p."]
+                  ].sort_values(["Temporada","Posició"]).reset_index(drop=True)
     save(df5, "05_explorador.csv")
 
-    # ------------------------------------------------------------------ #
-    # 06 — Jerarquia: titulars vs banqueta
-    # Plantilla Flourish: Line, Bar, Pie → Line chart (4 sèries)
-    # ------------------------------------------------------------------ #
-    h = pd.DataFrame(d["hierarchy"])
-    tit = h[h.role == "Titular"][["season", "x3pa", "reliance"]].rename(
-        columns={"season": "Temporada",
-                 "x3pa": "Titulars – triples/p.",
-                 "reliance": "Titulars – reliance (%)"})
-    sup = h[h.role == "Suplent"][["season", "x3pa", "reliance"]].rename(
-        columns={"season": "Temporada",
-                 "x3pa": "Suplents – triples/p.",
-                 "reliance": "Suplents – reliance (%)"})
-    df6 = tit.merge(sup, on="Temporada").sort_values("Temporada")
-    df6 = df6[["Temporada",
-               "Titulars – triples/p.", "Suplents – triples/p.",
-               "Titulars – reliance (%)", "Suplents – reliance (%)"]]
-    save(df6, "06_jerarquia.csv")
+    # 06a — Jerarquia: reliance (%)  →  Slope Chart
+    tit = h[h.role == "Titular"][["season","reliance","x3pa"]].set_index("season")
+    sup = h[h.role == "Suplent"][["season","reliance","x3pa"]].set_index("season")
 
-    print(f"\n✓ Tots els CSVs a: {OUT}/")
+    slope_rel = pd.DataFrame({
+        "Grup": ["Titulars", "Suplents"],
+        **{str(yr): [
+            round(tit.loc[yr, "reliance"], 1),
+            round(sup.loc[yr, "reliance"], 1)
+        ] for yr in SLOPE_YEARS}
+    })
+    save(slope_rel, "06a_slope_reliance.csv")
+
+    # 06b — Jerarquia: volum (triples/p.)  →  Slope chart
+    slope_vol = pd.DataFrame({
+        "Grup": ["Titulars", "Suplents"],
+        **{str(yr): [
+            round(tit.loc[yr, "x3pa"], 2),
+            round(sup.loc[yr, "x3pa"], 2)
+        ] for yr in SLOPE_YEARS}
+    })
+    save(slope_vol, "06b_slope_volum.csv")
+
+    print(f"\n✓  Tots els CSVs a: {OUT}/")
 
 if __name__ == "__main__":
     main()
